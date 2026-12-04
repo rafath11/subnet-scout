@@ -23,33 +23,43 @@ import ipaddress
 import sys
 
 
-def load_used(path):
-    """Load used IPs: text (one per line) or CSV with an ip/address column."""
-    ips = []
+def iter_used(path):
+    """Yield used IP strings from text or CSV without loading the whole file."""
     if path.lower().endswith(".csv"):
         with open(path, newline="", encoding="utf-8-sig") as fh:
-            rows = list(csv.reader(fh))
+            reader = csv.reader(fh)
 
-            if not rows:
-                return ips
+            try:
+                header = next(reader)
+            except StopIteration:
+                return
 
-            header = [column.strip().lower() for column in rows[0]]
+            normalized_header = [column.strip().lower() for column in header]
+            index = None
+
             for column in ("ip", "address", "ip_address", "ip address"):
-                if column in header:
-                    index = header.index(column)
-                    return [
-                        row[index].strip()
-                        for row in rows[1:]
-                        if len(row) > index and row[index].strip()
-                    ]
+                if column in normalized_header:
+                    index = normalized_header.index(column)
+                    break
+
+            if index is not None:
+                for row in reader:
+                    if len(row) > index:
+                        value = row[index].strip()
+                        if value:
+                            yield value
+                return
 
     with open(path, encoding="utf-8-sig") as fh:
         for line in fh:
             line = line.strip()
             if line and not line.startswith("#"):
-                ips.append(line.split(",")[0].strip())
+                yield line.split(",")[0].strip()
 
-    return ips
+
+def load_used(path):
+    """Load used IPs: text (one per line) or CSV with an ip/address column."""
+    return iter_used(path)
 
 
 def non_negative_int(value):
@@ -112,31 +122,36 @@ def main(argv=None):
         )
         return 2
 
-    try:
-        raw_used = load_used(args.used)
-    except OSError as error:
-        print(f"ERROR: cannot read {args.used}: {error}", file=sys.stderr)
-        return 2
-
     used = set()
     outside = []
     invalid = []
 
-    for raw in raw_used:
-        try:
-            ip = ipaddress.ip_address(raw)
-        except ValueError:
-            invalid.append(raw)
-            continue
+    try:
+        raw_used = iter_used(args.used)
+        for raw in raw_used:
+            try:
+                ip = ipaddress.ip_address(raw)
+            except ValueError:
+                invalid.append(raw)
+                continue
 
-        if ip.version != 4:
-            invalid.append(raw)
-            continue
+            if ip.version != 4:
+                invalid.append(raw)
+                continue
 
-        if ip in network:
-            used.add(ip)
-        else:
-            outside.append(str(ip))
+            if ip in network:
+                used.add(ip)
+            else:
+                outside.append(str(ip))
+    except OSError as error:
+        print(f"ERROR: cannot read {args.used}: {error}", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError as error:
+        print(
+            f"ERROR: cannot decode {args.used}: {error}",
+            file=sys.stderr,
+        )
+        return 2
 
     if invalid:
         print(
@@ -151,10 +166,10 @@ def main(argv=None):
     free = [ip for ip in usable if ip not in used]
     used_usable = [ip for ip in usable if ip in used]
 
-    print(f"Subnet:        {network.with_prefixlen}")
-    print(f"Usable hosts:  {len(usable)}")
+    print(f"Subnet: {network.with_prefixlen}")
+    print(f"Usable hosts: {len(usable)}")
     print(f"Used (in list): {len(used_usable)}")
-    print(f"Free:          {len(free)}")
+    print(f"Free: {len(free)}")
 
     if outside:
         print(f"Outside subnet (in your list, ignored): {len(outside)}")
