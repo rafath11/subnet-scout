@@ -23,32 +23,66 @@ import ipaddress
 import sys
 
 
+def normalized_csv_header(value):
+    """Normalize a CSV column name for tolerant header matching."""
+    return "".join(character for character in value.lower() if character.isalnum())
+
+
 def iter_used(path):
     """Yield used IP strings from text or CSV without loading the whole file."""
     if path.lower().endswith(".csv"):
         with open(path, newline="", encoding="utf-8-sig") as fh:
-            reader = csv.reader(fh)
+            reader = csv.reader(fh, strict=True)
 
             try:
                 header = next(reader)
             except StopIteration:
                 return
 
-            normalized_header = [column.strip().lower() for column in header]
+            normalized_header = [
+                normalized_csv_header(column.strip()) for column in header
+            ]
             index = None
 
-            for column in ("ip", "address", "ip_address", "ip address"):
+            for column in (
+                "ip",
+                "address",
+                "ipaddress",
+                "ipv4",
+                "ipv4address",
+                "hostip",
+                "hostipaddress",
+            ):
                 if column in normalized_header:
                     index = normalized_header.index(column)
                     break
 
             if index is not None:
                 for row in reader:
-                    if len(row) > index:
-                        value = row[index].strip()
-                        if value:
-                            yield value
+                    if len(row) <= index:
+                        continue
+                    value = row[index].strip()
+                    if value and not value.startswith("#"):
+                        yield value
                 return
+
+            # A .csv file with no recognized header may be headerless.
+            # If the first field is an address, it is data rather than a header.
+            if header:
+                value = header[0].strip()
+                if value and not value.startswith("#"):
+                    try:
+                        ipaddress.ip_address(value)
+                    except ValueError:
+                        pass
+                    else:
+                        yield value
+                        for row in reader:
+                            if row:
+                                value = row[0].strip()
+                                if value and not value.startswith("#"):
+                                    yield value
+            return
 
     with open(path, encoding="utf-8-sig") as fh:
         for line in fh:
@@ -151,6 +185,9 @@ def main(argv=None):
             f"ERROR: cannot decode {args.used}: {error}",
             file=sys.stderr,
         )
+        return 2
+    except csv.Error as error:
+        print(f"ERROR: cannot parse CSV {args.used}: {error}", file=sys.stderr)
         return 2
 
     if invalid:
