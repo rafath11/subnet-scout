@@ -21,11 +21,17 @@ import argparse
 import csv
 import ipaddress
 import sys
+from itertools import chain
 
 
 def normalized_csv_header(value):
     """Normalize a CSV column name for tolerant header matching."""
     return "".join(character for character in value.lower() if character.isalnum())
+
+
+def used_value(value):
+    """Strip whitespace and a trailing inline comment from an IP value."""
+    return value.split("#", 1)[0].strip()
 
 
 def iter_used(path):
@@ -61,34 +67,35 @@ def iter_used(path):
                 for row in reader:
                     if len(row) <= index:
                         continue
-                    value = row[index].strip()
-                    if value and not value.startswith("#"):
+                    value = used_value(row[index])
+                    if value:
                         yield value
                 return
 
             # A .csv file with no recognized header may be headerless.
-            # If the first field is an address, it is data rather than a header.
-            if header:
-                value = header[0].strip()
-                if value and not value.startswith("#"):
+            # Skip blank/comment rows and an unknown header until the first
+            # valid address, then yield every remaining first-column value.
+            headerless = False
+            for row in chain([header], reader):
+                if not row:
+                    continue
+                value = used_value(row[0])
+                if not value:
+                    continue
+                if not headerless:
                     try:
                         ipaddress.ip_address(value)
                     except ValueError:
-                        pass
-                    else:
-                        yield value
-                        for row in reader:
-                            if row:
-                                value = row[0].strip()
-                                if value and not value.startswith("#"):
-                                    yield value
+                        continue
+                    headerless = True
+                yield value
             return
 
     with open(path, encoding="utf-8-sig") as fh:
         for line in fh:
-            line = line.strip()
-            if line and not line.startswith("#"):
-                yield line.split(",")[0].strip()
+            value = used_value(line)
+            if value:
+                yield value.split(",", 1)[0].strip()
 
 
 def load_used(path):
