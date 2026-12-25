@@ -13,6 +13,7 @@ Usage:
     python3 subnet_scout.py 192.168.10.0/29 --used used.txt
     python3 subnet_scout.py 10.0.5.0/24 --used used.csv --show-used
     python3 subnet_scout.py 192.168.10.0/30 --used used.txt --max-free 10
+    python3 subnet_scout.py 192.168.10.0/29 --used used.txt --json
 
 Exit codes: 0 = free addresses remain, 1 = subnet fully used,
 2 = usage/file error.
@@ -20,6 +21,7 @@ Exit codes: 0 = free addresses remain, 1 = subnet fully used,
 import argparse
 import csv
 import ipaddress
+import json
 import sys
 from itertools import chain
 
@@ -140,27 +142,40 @@ def main(argv=None):
         default=256,
         help="max free addresses to list (default: 256)",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="emit the result as JSON instead of human-readable text",
+    )
     args = parser.parse_args(argv)
 
     try:
         network = ipaddress.ip_network(args.cidr, strict=False)
     except ValueError as error:
-        print(f"ERROR: bad CIDR {args.cidr!r}: {error}", file=sys.stderr)
+        message = f"bad CIDR {args.cidr!r}: {error}"
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
     if network.version != 4:
-        print(
-            f"ERROR: {args.cidr} is IPv6; this tool only supports IPv4 subnets",
-            file=sys.stderr,
-        )
+        message = f"{args.cidr} is IPv6; this tool only supports IPv4 subnets"
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
     if network.num_addresses > 65536:
-        print(
-            f"ERROR: {args.cidr} is too large for a free-IP listing "
-            "(max /16); this tool is for small subnets",
-            file=sys.stderr,
+        message = (
+            f"{args.cidr} is too large for a free-IP listing "
+            "(max /16); this tool is for small subnets"
         )
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
     used = set()
@@ -185,23 +200,33 @@ def main(argv=None):
             else:
                 outside.append(str(ip))
     except OSError as error:
-        print(f"ERROR: cannot read {args.used}: {error}", file=sys.stderr)
+        message = f"cannot read {args.used}: {error}"
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
     except UnicodeDecodeError as error:
-        print(
-            f"ERROR: cannot decode {args.used}: {error}",
-            file=sys.stderr,
-        )
+        message = f"cannot decode {args.used}: {error}"
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
     except csv.Error as error:
-        print(f"ERROR: cannot parse CSV {args.used}: {error}", file=sys.stderr)
+        message = f"cannot parse CSV {args.used}: {error}"
+        if args.json:
+            print(json.dumps({"error": message}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
     if invalid:
-        print(
-            f"ERROR: not valid IPv4 addresses: {', '.join(invalid)}",
-            file=sys.stderr,
-        )
+        message = f"not valid IPv4 addresses: {', '.join(invalid)}"
+        if args.json:
+            print(json.dumps({"error": message, "invalid": invalid}))
+        else:
+            print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
     # IPv4 hosts() excludes network and broadcast addresses, except
@@ -209,6 +234,24 @@ def main(argv=None):
     usable = list(network.hosts())
     free = [ip for ip in usable if ip not in used]
     used_usable = [ip for ip in usable if ip in used]
+
+    if args.json:
+        result = {
+            "subnet": network.with_prefixlen,
+            "usable_hosts": len(usable),
+            "used": len(used_usable),
+            "free": len(free),
+            "outside": outside,
+            "used_addresses": [str(ip) for ip in used_usable]
+            if args.show_used
+            else None,
+            "free_addresses": [str(ip) for ip in free[: args.max_free]],
+            "free_addresses_truncated": len(free) - len(
+                free[: args.max_free]
+            ),
+        }
+        print(json.dumps(result, indent=2))
+        return 0 if free else 1
 
     print(f"Subnet: {network.with_prefixlen}")
     print(f"Usable hosts: {len(usable)}")
